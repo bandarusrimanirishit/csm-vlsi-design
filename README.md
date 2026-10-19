@@ -2,16 +2,17 @@
 
 An 8×8-bit unsigned **Carry-Skip Multiplier (CSM)**, implemented bottom-up from sized transistors to a
 Manhattan, 0.5λ-grid layout, in **Electric VLSI 9.08.1**, MOSIS SUBM design rules (`mocmos` technology,
-λ = 11 nm). Every cell — inverter, NAND2, AND2, carry adder, sum adder, full adder, and the CSM array
-itself — is **DRC-clean and LVS(NCC)-clean**.
+λ = 11 nm). Every cell — inverter, NAND2, carry adder, sum adder, full adder, and the CSM array itself —
+is **DRC-clean and LVS(NCC)-clean**.
 
 ## Design overview
 
-The multiplier is built as a carry-skip array of 1-bit stages: partial products are formed with AND2
-gates, summed row by row through full adders (each full adder itself built from a dedicated sum stage, a
-dedicated carry stage, and a cleanup inverter), with NAND2 gates used where the array needs an inverted
-partial product. The array is 8 rows deep and 8 columns wide — 56 full adders, 64 NAND2 partial-product
-gates, and 44 inverters in total — producing the full 16-bit unsigned product.
+The multiplier is built as a carry-skip array of 1-bit stages: partial products are formed with NAND2
+gates (A·B inverted, i.e. A-NAND-B), summed row by row through full adders (each full adder itself built
+from a dedicated sum stage, a dedicated carry stage, and a cleanup inverter), with a separate inverter used
+wherever the array needs a true, non-inverted partial product instead of the NAND's natural output. The
+array is 8 rows deep and 8 columns wide — 56 full adders, 64 NAND2 partial-product gates, and 44 inverters
+in total — producing the full 16-bit unsigned product.
 
 Transistor sizing (channel length L = 2λ throughout) follows a standard ratioed-inverter approach, with
 pull-up devices roughly 2× the pull-down width to balance rise/fall delay, scaled up on the carry and sum
@@ -49,13 +50,13 @@ used to verify every cell and the full array.
 ## Results
 
 All numbers below are from Electric's `Quick.checkDesignRules` (DRC) and `Ncc.compare` (LVS/NCC, flat
-network comparison) run against `layout/DICD_csm.jelib`.
+network comparison) run against the library files in `layout/` (each verified both standalone and as
+loaded by the top-level `CSM.jelib`).
 
 | Cell | Transistor sizing (L = 2λ) | Layout bounding box (λ × λ) | DRC errors | NCC (schematic ↔ layout) |
 |---|---|---|---|---|
 | `inverter` | Wn = 4λ, Wp = 8λ | 39.5 × 65 | 0 | match |
 | `nand` (NAND2) | Wn = 4λ, Wp = 8λ | 54 × 65 | 0 | match |
-| `AND2` (NAND2 + inverter stage) | as above | 126.5 × 66 | 0 | match |
 | `carry_adder` | Wn = 8λ, Wp = 16λ | 253 × 64.5 | 0 | match |
 | `sum_adder` | Wn = 24λ (6λ internal), Wp = 48λ (12λ internal) | 362 × 65.5 | 0 | match |
 | `full_adder` (sum + carry + inverter) | as above | 762.5 × 66 | 0 | match |
@@ -74,25 +75,51 @@ An independent check (grid/Manhattan legality, LVS-lite net matching, routing-la
 
 ## Repository layout
 
+Each submodule of the design is its own Electric library file, referenced by the cells that use it through
+Electric's normal external-library mechanism (a `# External Libraries:` section plus a `libname:cellname`
+instance prefix) rather than one monolithic file. The dependency chain is:
+
 ```
-layout/DICD_csm.jelib     Electric library: icon/schematic/layout views for every cell above
-docs/csm_layout.png        Rendered CSM layout
-docs/verify_csm_lay.txt    Independent LVS-lite + spacing verification report
-sim/*.ctl                  LTspice-format simulation decks (truth table, corner cases, critical path,
-                            toggle tests on A/B/Cin of the full adder)
-sim/csm_table*.{txt,csv}   Extracted truth-table results
-tools/                     Layout generation and verification scripts
-  gen_csm_lay.py             CSM array layout generator (netlist -> placed, routed JELIB)
-  gen_csm_lay3.py            Compact / lane-packed variant of the same generator
-  escape_search.py           DRC-safe port-escape search (contact stack placement)
-  check_cell_clearance.py    Pre-DRC clearance estimate between added routing and cell geometry
-  verify_csm_lay.py          Independent LVS-lite + Manhattan/spacing checker
-  make_layout.py             Driver: regenerate -> self-check -> Electric DRC -> Electric NCC
-  run_electric_drc.sh        Headless Electric DRC runner (Quick.checkDesignRules)
-  run_electric_ncc.sh        Headless Electric NCC runner (Ncc.compare)
-  analyze_drc.py             DRC-log summarizer
-  render_csm_lay.py          PNG rendering of a generated layout
+inverter.jelib  \
+nand.jelib       >  full_adder.jelib  >  CSM.jelib
+carry_adder.jelib /
+sum_adder.jelib  /
+```
+
+`inverter`, `nand`, `carry_adder`, and `sum_adder` are leaf cells (own transistors, no sub-instances).
+`full_adder.jelib` instances `carry_adder`, `sum_adder`, and `inverter`. `CSM.jelib` instances `full_adder`,
+`inverter`, and `nand` directly, and also holds the `CSM_1layer` top-level variant and every test
+schematic. Opening `CSM.jelib` in Electric resolves the whole chain automatically as long as the other
+files stay in the same directory.
+
+```
+layout/inverter.jelib       Inverter: icon, schematic, layout
+layout/nand.jelib           NAND2: icon, schematic, layout
+layout/carry_adder.jelib    Carry stage: icon, schematic, layout
+layout/sum_adder.jelib      Sum stage: icon, schematic, layout
+layout/full_adder.jelib     Full adder (sum + carry + inverter): icon, schematic, layout,
+                             plus its test schematics (FA_Test, toggle tests, critical-path test)
+layout/CSM.jelib            Top level: CSM and CSM_1layer (icon, schematic, layout) plus every
+                             CSM-level test schematic (truth table, func, table, worst-case, a10b10)
+docs/csm_layout.png         Rendered CSM layout
+docs/verify_csm_lay.txt     Independent LVS-lite + spacing verification report
+sim/*.ctl                   LTspice-format simulation decks (truth table, corner cases, critical path,
+                             toggle tests on A/B/Cin of the full adder)
+sim/csm_table*.{txt,csv}    Extracted truth-table results
+tools/                      Layout generation and verification scripts
+  gen_csm_lay.py              CSM array layout generator (netlist -> placed, routed JELIB)
+  gen_csm_lay3.py             Compact / lane-packed variant of the same generator
+  gen_layer1.py                CSM_1layer generator
+  escape_search.py            DRC-safe port-escape search (contact stack placement)
+  check_cell_clearance.py     Pre-DRC clearance estimate between added routing and cell geometry
+  verify_csm_lay.py           Independent LVS-lite + Manhattan/spacing checker
+  make_layout.py              Driver: regenerate -> self-check -> Electric DRC -> Electric NCC
+  run_electric_drc.sh         Headless Electric DRC runner (Quick.checkDesignRules)
+  run_electric_ncc.sh         Headless Electric NCC runner (Ncc.compare)
+  analyze_drc.py              DRC-log summarizer
+  render_csm_lay.py           PNG rendering of a generated layout
   csm_table.py / csm_truth_table.py   Build the truth-table report from simulation logs
+  tb_lib.py                   Shared testbench-netlist helper used by gen_layer1.py
 ```
 
 ## Reproducing the results
@@ -102,15 +129,20 @@ fetched automatically by the scripts below if missing). Set `J=/path/to/electric
 path at the top of the two shell scripts.
 
 ```bash
-# Design-rule check (Electric's own checker)
-tools/run_electric_drc.sh layout/DICD_csm.jelib 'CSM{lay}' /tmp/drc.txt
+# Design-rule check (Electric's own checker) -- any individual cell, or the full array
+tools/run_electric_drc.sh layout/CSM.jelib 'CSM{lay}' /tmp/drc.txt
+tools/run_electric_drc.sh layout/full_adder.jelib 'full_adder{lay}' /tmp/drc_fa.txt
 
 # Layout-vs-schematic (Electric's own NCC)
-tools/run_electric_ncc.sh layout/DICD_csm.jelib CSM /tmp/ncc.txt
+tools/run_electric_ncc.sh layout/CSM.jelib CSM /tmp/ncc.txt
 
 # Independent cross-check (no Electric needed)
-python3 tools/verify_csm_lay.py layout/DICD_csm.jelib
+python3 tools/verify_csm_lay.py layout/CSM.jelib
 ```
+
+The library files resolve their dependencies by file name, so keep the whole `layout/` directory together
+(DRC/NCC on `CSM.jelib` will also load `full_adder.jelib`, `inverter.jelib`, and `nand.jelib`
+automatically).
 
 Simulation decks under `sim/` are LTspice-format `.ctl`/`.spi`; they were also verified with `ngspice`
 during development (`brew install ngspice`) since LTspice's CLI does not run headlessly on this machine.
